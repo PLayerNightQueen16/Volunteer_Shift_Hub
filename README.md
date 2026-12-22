@@ -1,4 +1,6 @@
-# UNISON — Volunteer Shift Hub (Spring Boot Lab 02)
+# UNISON - Volunteer Shift Hub
+
+## Spring Boot Lab 02
 
 ## Project Overview
 UNISON (Volunteer Shift Hub) is a Spring Boot REST API for managing organizer profiles (`OrganizerProfile`) and their volunteer shift listings (`VolunteerShift`), persisted in PostgreSQL.
