@@ -1,69 +1,23 @@
-# API Verification Report — UNISON (Volunteer Shift Hub)
+# API Verification Report — UNISON (Volunteer Shift Hub — Lab 03)
 
 **Environment:**
-- Application: `VolunteerShiftHubApplication` (`target/volunteershifthub-0.0.1-SNAPSHOT.jar`) running on `http://localhost:8080`
+- Application: `VolunteerShiftHubApplication`
 - Database: PostgreSQL (`jdbc:postgresql://localhost:5432/unison_db`)
-- Verification Method: Live HTTP requests via `curl` against the running Spring Boot application (no mocked controllers)
+- Verification Method: Automated `MockMvc` integration tests (`./mvnw clean test`) against PostgreSQL
 
 ---
 
-## 1. All 13 Required Endpoints
+## 1. Integration Test Suite (`VolunteershifthubApplicationTests`)
 
-| HTTP | Endpoint | Test Scenario | Expected Status | Actual Status | Result |
-|---|---|---|---|---|---|
-| `POST` | `/api/profiles` | Create organizer profile (`id=11`) | `201` | `201` | PASS |
-| `GET` | `/api/profiles` | List all organizer profiles | `200` | `200` | PASS |
-| `GET` | `/api/profiles/{id}` | Retrieve profile `11` | `200` | `200` | PASS |
-| `PUT` | `/api/profiles/{id}` | Replace full editable state of profile `11` | `200` | `200` | PASS |
-| `PATCH` | `/api/profiles/{id}` | Partial update of `mission` with explicit `null` `organizationName` | `200` | `200` | PASS |
-| `GET` | `/api/profiles/search?tag=EnViRoNmEnT` | Mixed-case tag search | `200` | `200` | PASS |
-| `POST` | `/api/listings` | Create volunteer shift (`id=6`) under owner `11` | `201` | `201` | PASS |
-| `GET` | `/api/listings` | List all volunteer shifts | `200` | `200` | PASS |
-| `GET` | `/api/listings/{id}` | Retrieve shift `6` | `200` | `200` | PASS |
-| `PUT` | `/api/listings/{id}` | Replace full editable state of shift `6` | `200` | `200` | PASS |
-| `PATCH` | `/api/listings/{id}` | Partial update of `title` with explicit `null` `description` | `200` | `200` | PASS |
-| `GET` | `/api/listings/search?tag=ClEaNuP` | Mixed-case tag search | `200` | `200` | PASS |
-| `GET` | `/api/listings/by-owner/{ownerId}` | Retrieve shifts for owner `11` | `200` | `200` | PASS |
+| Test Method | Coverage | Result |
+|---|---|---|
+| `contextLoads` | Spring Boot context startup & PostgreSQL (`unison_db`) connection | PASS |
+| `organizerProfileCrudPaginationSearchAndErrors` | `POST` (`201`), duplicate email (`409`, exact & case-insensitive), invalid `POST` (`400`), `GET` paginated (`page`, `size`, `totalElements`, `totalPages`, `first`), `GET/{id}` (`200`), invalid ID `0` (`400`), missing ID (`404`), mixed-case tag search (`200`), empty search (`content=[]`, `totalPages=0`, `first=true`, `last=true`), out-of-range page (`999`), `PATCH {}` no-op, `PATCH` explicit `null` rejected (`400`) & data unchanged, `PATCH` `tags: []` clears tags, `PUT` full replace | PASS |
+| `volunteerShiftCrudPaginationSearchAndOwnerFlows` | Existing owner with no shifts (`content=[]`, `first=true`, `last=true`), unknown owner on `POST` (`404`), `POST` (`201`), `GET` paginated, `GET/{id}` DTO fields & no nested `owner` entity, missing shift (`404`), `GET /by-owner/{ownerId}` (`200` & `404`), mixed-case tag search, empty search, `PATCH` explicit `null` rejected (`400`), `PATCH` partial update preserving other fields, `PUT` full replace, invalid `POST` (`400`) | PASS |
+| `validationAndProtocolErrorHandling` | Invalid `page=-1` (`400`), invalid `size=101` (`400`), malformed JSON (`400`), missing query param (`400`), wrong param type `abc` (`400`), unsupported HTTP method `DELETE` (`405`), unsupported media type `text/plain` (`415`), `GlobalExceptionHandler.catchAll` safe `500` (`Internal server error`, empty `errors`) | PASS |
 
 ---
 
-## 2. Negative & Edge-Case Scenarios
-
-| HTTP | Endpoint | Test Scenario | Expected Status | Actual Status | Result |
-|---|---|---|---|---|---|
-| `POST` | `/api/profiles` | Duplicate `contactEmail` | `409` | `409` | PASS |
-| `POST` | `/api/profiles` | Blank `organizationName` and invalid `contactEmail` | `400` | `400` | PASS |
-| `GET` | `/api/profiles/999999` | Nonexistent profile ID | `404` | `404` | PASS |
-| `GET` | `/api/profiles/search?tag=nonexistent` | Nonexistent tag returns `[]` | `200` (`[]`) | `200` (`[]`) | PASS |
-| `POST` | `/api/listings` | Nonexistent `ownerId` (`999999`) | `404` | `404` | PASS |
-| `POST` | `/api/listings` | Blank `title` | `400` | `400` | PASS |
-| `GET` | `/api/listings/999999` | Nonexistent shift ID | `404` | `404` | PASS |
-| `GET` | `/api/listings/search?tag=nonexistent` | Nonexistent tag returns `[]` | `200` (`[]`) | `200` (`[]`) | PASS |
-| `GET` | `/api/listings/by-owner/999999` | Nonexistent owner ID | `404` | `404` | PASS |
-| `GET` | `/api/listings/by-owner/{ownerId}` | Existing owner with no shifts returns `[]` | `200` (`[]`) | `200` (`[]`) | PASS |
-
----
-
-## 3. PATCH Behavior & Explicit Null Handling
-
-- **`PATCH /api/profiles/11`** with `{"organizationName": null, "mission": "Updated riverside mission"}`:
-  - `mission` updated to `"Updated riverside mission"`.
-  - `organizationName` remained `"River Cleanup Alliance"` (explicit `null` did not overwrite).
-  - `contactEmail` and `tags` remained unchanged.
-- **`PATCH /api/listings/6`** with `{"title": "Afternoon riverside sorting", "description": null}`:
-  - `title` updated to `"Afternoon riverside sorting"`.
-  - `description` remained `"Saturday 10:00 at north gate"` (explicit `null` did not overwrite).
-  - `tags` and `ownerId` remained unchanged.
-
----
-
-## 4. Restart Persistence Verification
-
-1. Created organizer profile `id=11` and volunteer shift `id=6` (`ownerId=11`).
-2. Stopped the Spring Boot application.
-3. Restarted `VolunteerShiftHubApplication` on port `8080`.
-4. Executed:
-   - `GET /api/profiles/11` -> `200 OK` (returned persisted profile `11`)
-   - `GET /api/listings/6` -> `200 OK` (returned persisted shift `6` with `ownerId: 11`)
-   - `GET /api/listings/by-owner/11` -> `200 OK` (returned `[shift 6]`)
-5. **Result:** **PASS** — both records and their owner relationship survived the application restart in PostgreSQL.
+## 2. Maven Build & Test Results
+- `./mvnw clean test`: **4 tests run, 0 failures, 0 errors, 0 skipped** (`BUILD SUCCESS`)
+- `./mvnw clean package`: **BUILD SUCCESS** (`target/volunteershifthub-0.0.1-SNAPSHOT.jar`)

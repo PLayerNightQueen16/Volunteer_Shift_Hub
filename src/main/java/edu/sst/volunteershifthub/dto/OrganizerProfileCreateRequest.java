@@ -2,20 +2,29 @@ package edu.sst.volunteershifthub.dto;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import jakarta.validation.constraints.NotNull;
+
 import java.util.Set;
 
 public class OrganizerProfileCreateRequest {
 
     @NotBlank(message = "Organization name is required")
+    @Size(min=2, max=100)
     private String organizationName;
 
     @NotBlank(message = "Contact email is required")
     @Email(message = "Contact email must be valid")
+    @Size(max=254)
     private String contactEmail;
 
+    @NotBlank
+    @Size(min=5, max=1000)
     private String mission;
 
-    private Set<String> tags;
+    @NotNull
+    @Size(max=10)
+    private Set<@NotBlank @Size(min = 1, max = 40) String> tags;
 
     public String getOrganizationName() {
         return organizationName;
