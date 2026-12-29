@@ -1,21 +1,137 @@
 # Spring Boot Lab 02 — Core Entities, DTOs, Services & REST APIs
 
-## Scope
-Lab 02 established the two persisted modules (`OrganizerProfile` and `VolunteerShift`), their JPA relationships, custom JPQL repositories, separate request/response DTOs, services, and all 13 REST endpoints.
+> **Note:** This document describes the original **Lab 02** foundation of **UNISON – Volunteer Shift Hub**. Enhancements added in Lab 03 (Jakarta Bean Validation, pagination, `GlobalExceptionHandler`, `ErrorResponse`, and database-level case-insensitive email indexing) are documented separately in [LAB_03.md](LAB_03.md).
 
-## Database Tables
-On startup, Hibernate (`spring.jpa.hibernate.ddl-auto=update`) creates/updates:
-- `organizer_profiles`
-- `organizer_profile_tags`
-- `volunteer_shifts`
-- `volunteer_shift_tags`
+---
 
-## DTO Design Decisions
-- Separate `CreateRequest`, `ReplaceRequest`, `PatchRequest`, and `Response` DTOs are used for both resources so controllers never expose JPA entities directly.
-- `CreateRequest` and `ReplaceRequest` validate required fields and exclude server-generated `id`s.
-- `VolunteerShiftResponse` represents the organizer relationship using `ownerId` (`Long`) rather than a nested `OrganizerProfile` entity.
+## 1. Scope
 
-## Example Request & Response JSON
+Lab 02 establishes the two persisted domain modules for **UNISON – Volunteer Shift Hub**:
+- **OrganizerProfile** (`/api/profiles`): manages organizer organizations, unique contact emails, missions, and cause tags.
+- **VolunteerShift** (`/api/listings`): manages volunteer shift listings, meeting details in descriptions, cause tags, and the many-to-one relationship to an existing `OrganizerProfile`.
+
+Out of scope for Lab 02: authentication/JWT, volunteer sign-ups, event publishing, capacity enforcement, cancellations, notifications, pagination, and frontend UI.
+
+---
+
+## 2. Technology and Implementation Overview
+
+- **Language:** Java 17+
+- **Framework:** Spring Boot `4.2.0` (`spring-boot-starter-webmvc`, `spring-boot-starter-data-jpa`, `spring-boot-starter-validation`)
+- **Database:** PostgreSQL (`unison_db`)
+- **Build Tool:** Maven Wrapper (`./mvnw`)
+- **Base Package:** `edu.sst.volunteershifthub`
+- **Entry Point:** `VolunteerShiftHubApplication`
+
+### Package Structure (Lab 02)
+```text
+edu.sst.volunteershifthub
+├── VolunteerShiftHubApplication.java
+├── entity
+│   ├── OrganizerProfile.java
+│   └── VolunteerShift.java
+├── repository
+│   ├── OrganizerProfileRepository.java
+│   └── VolunteerShiftRepository.java
+├── dto
+│   ├── OrganizerProfileCreateRequest.java
+│   ├── OrganizerProfileReplaceRequest.java
+│   ├── OrganizerProfilePatchRequest.java
+│   ├── OrganizerProfileResponse.java
+│   ├── VolunteerShiftCreateRequest.java
+│   ├── VolunteerShiftReplaceRequest.java
+│   ├── VolunteerShiftPatchRequest.java
+│   └── VolunteerShiftResponse.java
+├── service
+│   ├── OrganizerProfileService.java
+│   └── VolunteerShiftService.java
+└── controller
+    ├── OrganizerProfileController.java
+    └── VolunteerShiftController.java
+```
+
+---
+
+## 3. Database Tables and JPA Relationships
+
+Hibernate (`spring.jpa.hibernate.ddl-auto=update`) maps the two entities to four PostgreSQL tables:
+
+| Table | Purpose | Key Columns / Constraints |
+|---|---|---|
+| `organizer_profiles` | Stores organizer profiles | `id` (`BIGINT` identity PK), `organization_name` (`NOT NULL`), `contact_email` (`NOT NULL`, `UNIQUE`), `mission` (`TEXT`) |
+| `organizer_profile_tags` | Element collection for organizer tags | `organizer_id` (FK -> `organizer_profiles.id`), `tag` (`VARCHAR`) |
+| `volunteer_shifts` | Stores volunteer shift listings | `id` (`BIGINT` identity PK), `title` (`NOT NULL`), `description` (`TEXT`), `owner_id` (`NOT NULL`, FK -> `organizer_profiles.id`) |
+| `volunteer_shift_tags` | Element collection for shift tags | `shift_id` (FK -> `volunteer_shifts.id`), `tag` (`VARCHAR`) |
+
+### Relationship Mapping
+- `VolunteerShift` has a `@ManyToOne(fetch = FetchType.LAZY)` relationship to `OrganizerProfile` via `@JoinColumn(name = "owner_id", nullable = false)`.
+- Every shift must reference an existing `OrganizerProfile`.
+
+---
+
+## 4. Repository Methods and Queries
+
+Both repositories extend `JpaRepository<Entity, Long>`.
+
+### `OrganizerProfileRepository`
+- `Optional<OrganizerProfile> findByEmailIgnoreCase(String email)` — JPQL `SELECT o FROM OrganizerProfile o WHERE LOWER(o.contactEmail) = LOWER(:email)` for case-insensitive duplicate-email checks.
+- `findDistinctByTag` — JPQL `SELECT DISTINCT o FROM OrganizerProfile o JOIN o.tags t WHERE LOWER(t) = LOWER(:tag)` for exact, case-insensitive tag matching without duplicates.
+
+### `VolunteerShiftRepository`
+- `findDistinctByTag` — JPQL `SELECT DISTINCT v FROM VolunteerShift v JOIN v.tags t WHERE LOWER(t) = LOWER(:tag)` for exact, case-insensitive tag matching without duplicates.
+- `findByOwner_Id` — retrieves shifts belonging to a specific `OrganizerProfile` via `owner.id`.
+
+*(In Lab 02, `findAll`, `findDistinctByTag`, and `findByOwner_Id` returned `List<...>`; Lab 03 extends these to `Page<...>` with `Pageable`.)*
+
+---
+
+## 5. DTO Design Decisions
+
+Lab 02 uses **8 separate DTOs** so JPA entities are never exposed directly by REST controllers:
+
+| Resource | Create DTO | Replace DTO | Patch DTO | Response DTO |
+|---|---|---|---|---|
+| `OrganizerProfile` | `OrganizerProfileCreateRequest` | `OrganizerProfileReplaceRequest` | `OrganizerProfilePatchRequest` | `OrganizerProfileResponse` |
+| `VolunteerShift` | `VolunteerShiftCreateRequest` | `VolunteerShiftReplaceRequest` | `VolunteerShiftPatchRequest` | `VolunteerShiftResponse` |
+
+- **Server-Generated IDs:** `CreateRequest` and `ReplaceRequest` DTOs do not accept `id`; `id` is generated by PostgreSQL and preserved on updates.
+- **No Recursive Entities:** `VolunteerShiftResponse` represents the organizer relationship using `ownerId` (`Long`) rather than a nested `OrganizerProfile` entity.
+
+---
+
+## 6. Service-Layer Implementation
+
+- **`OrganizerProfileService`:** `create`, `findAll`, `findById`, `replace`, `patch`, `searchByTag`. Enforces case-insensitive email uniqueness (`409 Conflict` on duplicate) and maps between DTOs and `OrganizerProfile`.
+- **`VolunteerShiftService`:** `create`, `findAll`, `findById`, `replace`, `patch`, `searchByTag`, `findByOwnerId`. Validates that `ownerId` exists before creating, replacing, patching `ownerId`, or listing shifts by owner (`404 Not Found` if missing).
+
+---
+
+## 7. REST API Endpoint Reference
+
+### `OrganizerProfileController` (`/api/profiles`)
+| HTTP | Endpoint | Java Method | Description |
+|---|---|---|---|
+| `POST` | `/api/profiles` | `create` | Create organizer profile (`201 Created`) |
+| `GET` | `/api/profiles` | `findAll` | List organizer profiles (`200 OK`) |
+| `GET` | `/api/profiles/{id}` | `findById` | Retrieve organizer profile by ID (`200 OK`) |
+| `PUT` | `/api/profiles/{id}` | `replace` | Replace full editable organizer state (`200 OK`) |
+| `PATCH` | `/api/profiles/{id}` | `patch` | Partially update organizer profile (`200 OK`) |
+| `GET` | `/api/profiles/search?tag=...` | `searchByTag` | Exact, case-insensitive tag search (`200 OK`) |
+
+### `VolunteerShiftController` (`/api/listings`)
+| HTTP | Endpoint | Java Method | Description |
+|---|---|---|---|
+| `POST` | `/api/listings` | `create` | Create volunteer shift (`201 Created`) |
+| `GET` | `/api/listings` | `findAll` | List volunteer shifts (`200 OK`) |
+| `GET` | `/api/listings/{id}` | `findById` | Retrieve volunteer shift by ID (`200 OK`) |
+| `PUT` | `/api/listings/{id}` | `replace` | Replace full editable shift state (`200 OK`) |
+| `PATCH` | `/api/listings/{id}` | `patch` | Partially update volunteer shift (`200 OK`) |
+| `GET` | `/api/listings/search?tag=...` | `searchByTag` | Exact, case-insensitive tag search (`200 OK`) |
+| `GET` | `/api/listings/by-owner/{ownerId}` | `findByOwnerId` | List shifts for an existing owner (`200 OK`) |
+
+---
+
+## 8. Example Request and Response JSON
 
 ### Create Organizer Profile (`POST /api/profiles`)
 Request:
@@ -57,4 +173,43 @@ Response (`201 Created`):
   "tags": ["cleanup", "sorting"],
   "ownerId": 1
 }
+```
+
+---
+
+## 9. PUT vs PATCH Behaviour and Null-Handling Policy
+
+- **`PUT`:** Replaces the complete editable state (`organizationName`, `contactEmail`, `mission`, `tags` for profiles; `title`, `description`, `tags`, `ownerId` for shifts) while preserving the generated `id`.
+- **`PATCH` (Lab 02 baseline):** Updates only supplied non-null fields; omitted fields and `null` fields in Lab 02 left existing values unchanged. *(In Lab 03, explicit `null` for required fields is rejected with `400 Bad Request` while omitted fields remain unchanged.)*
+
+---
+
+## 10. Error Handling and HTTP Status Codes
+
+- `201 Created`: successful `POST` creation.
+- `200 OK`: successful `GET`, `PUT`, and `PATCH`.
+- `400 Bad Request`: invalid or blank input.
+- `404 Not Found`: missing profile, missing shift, or unknown `ownerId`.
+- `409 Conflict`: duplicate `contactEmail` (case-insensitive).
+
+---
+
+## 11. Verification and Test Results
+
+- Lab 02 was verified against live PostgreSQL (`unison_db`) with `3` passing integration tests (`./mvnw clean test`), `./mvnw clean package` (`BUILD SUCCESS`), and live `curl` checks across all 13 endpoints including restart persistence.
+
+---
+
+## 12. How to Run and Test
+
+```bash
+# Create PostgreSQL database
+psql -c "CREATE DATABASE unison_db;"
+
+# Run the application
+./mvnw spring-boot:run
+
+# Run tests and package
+./mvnw clean test
+./mvnw clean package
 ```
